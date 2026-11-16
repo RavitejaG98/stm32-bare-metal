@@ -1,0 +1,35 @@
+# ---- Keil MDK-ARM build output ----
+*.o
+*.d
+*.crf
+*.axf
+*.hex
+*.bin
+*.elf
+*.map
+*.lst
+*.lnp
+*.htm
+*.dep
+*.sct
+*.__i
+*._ia
+*.iex
+*.bak
+
+# Build output folders (when Keil is set to use them)
+Objects/
+Listings/
+
+# ---- Keil per-user / session files ----
+*.uvguix.*
+*.uvguix
+JLinkLog.txt
+JLinkSettings.ini
+EventRecorderStub.scvd
+
+# ---- OS / editor clutter ----
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
