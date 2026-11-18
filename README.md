@@ -18,8 +18,10 @@ Bare-metal firmware for STM32 microcontrollers, written in C with direct registe
 ```
 stm32-bare-metal/
 ├── f401-custom/
-│   └── systick/                 # SysTick-timed LED blink
-│       ├── main.c               # Application source
+│   └── systick/                 # SysTick driver + LED demo
+│       ├── systick.h            # Driver API (include this in other projects)
+│       ├── systick.c            # Driver implementation + SysTick_Handler
+│       ├── main.c               # Demo: blinks PB13 using any of the 4 modes
 │       ├── systickTest.uvprojx  # Keil project
 │       ├── RTE/Device/...       # Startup file + system_stm32f4xx.c (from Keil RTE)
 │       └── DebugConfig/         # Debugger settings
@@ -28,32 +30,58 @@ stm32-bare-metal/
 
 ## Projects
 
-### `f401-custom/systick` — SysTick LED blink
+### `f401-custom/systick` — SysTick driver
 
-Blinks a red LED on **PB13**, using the Cortex-M4 SysTick timer as a polled delay. Interrupts are not used.
+A reusable SysTick timer driver (`systick.h` / `systick.c`) and a demo that blinks a red LED on **PB13** every 500 ms.
+
+**API**
+
+```c
+void     systick_delay_us(uint32_t us);                            /* 1 polling one-shot    */
+void     systick_oneshot_us(uint32_t us, void (*cb)(void));        /* 2 interrupt one-shot  */
+void     systick_poll_start(uint32_t period_ms);                   /* 3 polling periodic    */
+int      systick_poll_expired(void);                               /*   returns 1 per period */
+void     systick_tick_start(uint32_t period_ms, void (*cb)(void)); /* 4 interrupt periodic  */
+uint32_t systick_millis(void);
+void     systick_stop(void);
+```
+
+| Mode | Function | Blocks? | How it works |
+|------|----------|---------|--------------|
+| 1 Polling one-shot | `systick_delay_us` | Yes | Busy-waits on `COUNTFLAG`. Delays over 1.05 s are split into 24-bit chunks. |
+| 2 Interrupt one-shot | `systick_oneshot_us` | No | Calls `cb` once from `SysTick_Handler`. Long waits are chained in chunks. |
+| 3 Polling periodic | `systick_poll_start` + `systick_poll_expired` | No | Free-running counter. `systick_poll_expired()` returns 1 once per period. |
+| 4 Interrupt periodic | `systick_tick_start` | No | 1 ms interrupt that counts up to `period_ms`, then calls `cb`. |
+
+Things to know:
+- SysTick is one timer, so **only one mode runs at a time**. Starting a mode, including `systick_delay_us`, stops the previous one.
+- Callbacks run **inside the interrupt**, so keep them short. A one-shot callback may start a new one-shot to re-arm itself.
+- `systick_millis()` counts ms since `systick_tick_start()` (1 ms resolution) or `systick_poll_start()` (advances only when `systick_poll_expired()` is called).
+- In poll mode, call `systick_poll_expired()` more often than once per period. If two periods pass between calls, only one is reported.
+- At 16 MHz, one counter wrap is at most 2²⁴ ticks ≈ 1.05 s. The driver handles longer times for you.
+
+**Demo:** set `DEMO` at the top of `main.c` to `1`–`4` to choose the mode that blinks the LED. It can also be set as a define in *Options for Target → C/C++*, e.g. `DEMO=2`.
+
+**Build result (DEMO 4):** 0 errors, 0 warnings. Code = 808 B, RO-data = 436 B, RW-data = 48 B, ZI-data = 1632 B. Modes 1–3 also compile with no warnings.
+
+**Using the driver in another project**
+
+1. Copy `systick.h` and `systick.c` into the project folder.
+2. Add `systick.c` to the Keil source group and `#include "systick.h"`.
+3. If the core clock is not the 16 MHz HSI default, add a define under *Options for Target → C/C++ → Define*, e.g. `SYSTICK_CLK_HZ=84000000`. It must be a multiple of 1 MHz.
+4. Don't define your own `SysTick_Handler()`, because `systick.c` provides it.
 
 **Registers used**
 
-| Register      | Address      | Purpose                                         |
-|---------------|--------------|-------------------------------------------------|
-| `RCC_AHB1ENR` | `0x40023830` | Bit 1 enables the GPIOB clock                   |
-| `GPIOB_MODER` | `0x40020400` | Bits 27:26 = `01` set PB13 as an output         |
-| `GPIOB_ODR`   | `0x40020414` | Bit 13 toggles the LED                          |
-| `STK_CTRL`    | `0xE000E010` | `0x5` = enable, processor clock, no interrupt   |
-| `STK_LOAD`    | `0xE000E014` | Reload value `0xFFFFFF` (24-bit maximum)        |
-| `STK_VAL`     | `0xE000E018` | Cleared to restart the count                    |
-
-**How it works**
-
-1. `red_LED_init()` turns on the GPIOB clock and sets PB13 as a general-purpose output.
-2. `init_systick()` loads `0xFFFFFF` and starts SysTick on the 16 MHz core clock.
-3. The main loop polls `COUNTFLAG` (bit 16 of `STK_CTRL`). Reading the register clears the flag, so each time the counter reaches zero the LED toggles once.
-
-**Timing:** 16,777,216 ticks / 16 MHz ≈ **1.05 s** per toggle, so one full on-off blink takes about 2.1 s.
-
-**Build result:** 0 errors, 0 warnings. Code = 456 B, RO-data = 420 B, ZI-data = 1632 B.
-
-To change the blink rate, change `STK_LOAD`. For example, `16000000 - 1` gives exactly 1 s per toggle and `8000000 - 1` gives 0.5 s. The value must fit in 24 bits, so the maximum is `0xFFFFFF`.
+| Register      | Address      | Purpose                                              |
+|---------------|--------------|------------------------------------------------------|
+| `STK_CTRL`    | `0xE000E010` | Enable (bit 0), interrupt (bit 1), CPU clock (bit 2), `COUNTFLAG` (bit 16) |
+| `STK_LOAD`    | `0xE000E014` | Reload value, 24 bits                                |
+| `STK_VAL`     | `0xE000E018` | Current count. Writing it clears the count and `COUNTFLAG` |
+| `SCB_ICSR`    | `0xE000ED04` | Bit 25 `PENDSTCLR` clears a pending SysTick interrupt in `systick_stop()` |
+| `RCC_AHB1ENR` | `0x40023830` | Bit 1 enables the GPIOB clock (demo)                 |
+| `GPIOB_MODER` | `0x40020400` | Bits 27:26 = `01` set PB13 as an output (demo)       |
+| `GPIOB_ODR`   | `0x40020414` | Bit 13 toggles the LED (demo)                        |
 
 ## Building and flashing
 
@@ -70,12 +98,12 @@ To change the blink rate, change `STK_LOAD`. For example, `16000000 - 1` gives e
 1. Create a folder under `f401-custom/`.
 2. In µVision, choose *Project → New µVision Project* and select **STM32F401RBTx**.
 3. In *Manage Run-Time Environment*, enable **CMSIS → CORE** and **Device → Startup**.
-4. Add `main.c` and write to the registers directly, as in the `systick` project.
+4. Add `main.c` and write to the registers directly, as in the `systick` project. To use SysTick, copy in `systick.h` and `systick.c`.
 
 ## Peripherals covered
 
 - [x] GPIO (output, PB13)
-- [x] SysTick (polled delay)
+- [x] SysTick (polled + interrupt, one-shot + periodic)
 - [ ] PWM (timers)
 - [ ] ADC (single conversion + interrupt)
 - [ ] UART
