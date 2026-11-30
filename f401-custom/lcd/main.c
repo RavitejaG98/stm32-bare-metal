@@ -1,21 +1,15 @@
-/* LCD test: show a name on the 16x2 LCD (custom STM32F401 board) */
+/* LCD study: write the 16x2 HD44780 LCD driver here (custom STM32F401 board)
+ *
+ *   PB0-PB3 -> D4-D7, PB4 RS, PB5 RW, PB8 EN
+ *
+ * The shared SysTick driver (..\systick) is already linked in, e.g.
+ *   systick_tick_start(1000U, 0);  then use systick_millis() for delays.
+ */
 
 #include "systick.h"
-#include "lcd.h"
 
 int main(void)
 {
-    /* FIRST: LCD delays need the 1 ms tick running (no callback needed) */
-    systick_tick_start(1000U, 0);
-    lcd_gpio_init();
-    lcd_init();
-
-    lcd_goto(0, 0);
-    lcd_print("Hello,");     /* line 1 */
-
-    lcd_goto(1, 0);
-    lcd_print("Your Name");  /* line 2: put your name here (max 16 chars) */
-
     while (1)
     {
     }
