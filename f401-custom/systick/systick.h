@@ -12,8 +12,9 @@
  * Starting any mode (including systick_delay_us) stops the previous one.
  *
  * Usage in another project:
- *   - Copy systick.h and systick.c into the project and add systick.c
- *     to the Keil source group.
+ *   - Don't copy these files. Add ..\systick\systick.c to the Keil source
+ *     group and add ..\systick to Options for Target -> C/C++ -> Include
+ *     Paths (see f401-custom/lcd for an example).
  *   - If the core clock is not the 16 MHz HSI reset default, define
  *     SYSTICK_CLK_HZ (e.g. in Options for Target -> C/C++ -> Define:
  *     SYSTICK_CLK_HZ=84000000). It must be a multiple of 1 MHz.

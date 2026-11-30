@@ -18,13 +18,17 @@ Bare-metal firmware for STM32 microcontrollers, written in C with direct registe
 ```
 stm32-bare-metal/
 ├── f401-custom/
-│   └── systick/                 # SysTick driver + LED demo
-│       ├── systick.h            # Driver API (include this in other projects)
-│       ├── systick.c            # Driver implementation + SysTick_Handler
-│       ├── main.c               # Demo: blinks PB13 using any of the 4 modes
-│       ├── systickTest.uvprojx  # Keil project
-│       ├── RTE/Device/...       # Startup file + system_stm32f4xx.c (from Keil RTE)
-│       └── DebugConfig/         # Debugger settings
+│   ├── systick/                 # SysTick driver + LED demo
+│   │   ├── systick.h            # Driver API (other projects include this)
+│   │   ├── systick.c            # Driver implementation + SysTick_Handler
+│   │   ├── main.c               # Demo: blinks PB13 using any of the 4 modes
+│   │   ├── systickTest.uvprojx  # Keil project
+│   │   ├── RTE/Device/...       # Startup file + system_stm32f4xx.c (from Keil RTE)
+│   │   └── DebugConfig/         # Debugger settings
+│   └── lcd/                     # 16x2 LCD driver + demo
+│       ├── lcd.h / lcd.c        # HD44780 4-bit driver
+│       ├── main.c               # Demo: prints two lines
+│       └── lcd.uvprojx          # Keil project (uses ../systick/systick.c)
 └── README.md
 ```
 
@@ -66,10 +70,13 @@ Things to know:
 
 **Using the driver in another project**
 
-1. Copy `systick.h` and `systick.c` into the project folder.
-2. Add `systick.c` to the Keil source group and `#include "systick.h"`.
-3. If the core clock is not the 16 MHz HSI default, add a define under *Options for Target → C/C++ → Define*, e.g. `SYSTICK_CLK_HZ=84000000`. It must be a multiple of 1 MHz.
-4. Don't define your own `SysTick_Handler()`, because `systick.c` provides it.
+Reference the files in `f401-custom/systick/` instead of copying them, so every project uses the same driver and a fix only has to be made once. The `lcd` project does this.
+
+1. In µVision, right-click the source group → *Add Existing Files* → `..\systick\systick.c` (and `systick.h` if you want it in the file tree).
+2. Under *Options for Target → C/C++ → Include Paths*, add `..\systick`.
+3. `#include "systick.h"` in your code.
+4. If the core clock is not the 16 MHz HSI default, add a define under *Options for Target → C/C++ → Define*, e.g. `SYSTICK_CLK_HZ=84000000`. It must be a multiple of 1 MHz.
+5. Don't define your own `SysTick_Handler()`, because `systick.c` provides it.
 
 **Registers used**
 
@@ -82,6 +89,23 @@ Things to know:
 | `RCC_AHB1ENR` | `0x40023830` | Bit 1 enables the GPIOB clock (demo)                 |
 | `GPIOB_MODER` | `0x40020400` | Bits 27:26 = `01` set PB13 as an output (demo)       |
 | `GPIOB_ODR`   | `0x40020414` | Bit 13 toggles the LED (demo)                        |
+
+### `f401-custom/lcd` — 16x2 LCD
+
+An HD44780 16x2 LCD driver in 4-bit mode (`lcd.h` / `lcd.c`) and a demo that prints `Hello,` on line 1 and a name on line 2.
+
+| LCD pin | MCU pin  |
+|---------|----------|
+| D4–D7   | PB0–PB3  |
+| RS      | PB4      |
+| RW      | PB5 (held low, write-only) |
+| EN      | PB8      |
+
+The driver's delays use `systick_millis()` from the shared SysTick driver in `../systick`. It isn't a copy: the Keil project builds `..\systick\systick.c` and has `..\systick` on its include path. Call `systick_tick_start()` before `lcd_init()` so the 1 ms tick is running.
+
+API: `lcd_gpio_init`, `lcd_init`, `lcd_cmd`, `lcd_data`, `lcd_print`, `lcd_goto(line, pos)`, `lcd_clear`.
+
+**Build result:** 0 errors, 0 warnings. Code = 1164 B, RO-data = 436 B, RW-data = 48 B, ZI-data = 1632 B.
 
 ## Building and flashing
 
@@ -98,7 +122,7 @@ Things to know:
 1. Create a folder under `f401-custom/`.
 2. In µVision, choose *Project → New µVision Project* and select **STM32F401RBTx**.
 3. In *Manage Run-Time Environment*, enable **CMSIS → CORE** and **Device → Startup**.
-4. Add `main.c` and write to the registers directly, as in the `systick` project. To use SysTick, copy in `systick.h` and `systick.c`.
+4. Add `main.c` and write to the registers directly, as in the `systick` project. To use SysTick, reference `..\systick\systick.c` as described above.
 
 ## Peripherals covered
 
@@ -107,7 +131,7 @@ Things to know:
 - [ ] PWM (timers)
 - [ ] ADC (single conversion + interrupt)
 - [ ] UART
-- [ ] LCD
+- [x] LCD (HD44780 16x2, 4-bit)
 - [ ] Wi-Fi module (AT commands over UART)
 
 ## References

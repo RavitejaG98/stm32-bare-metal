@@ -373,7 +373,7 @@
               <MiscControls></MiscControls>
               <Define></Define>
               <Undefine></Undefine>
-              <IncludePath></IncludePath>
+              <IncludePath>..\systick</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -434,12 +434,12 @@
             <File>
               <FileName>systick.c</FileName>
               <FileType>1</FileType>
-              <FilePath>.\systick.c</FilePath>
+              <FilePath>..\systick\systick.c</FilePath>
             </File>
             <File>
               <FileName>systick.h</FileName>
               <FileType>5</FileType>
-              <FilePath>.\systick.h</FilePath>
+              <FilePath>..\systick\systick.h</FilePath>
             </File>
           </Files>
         </Group>
