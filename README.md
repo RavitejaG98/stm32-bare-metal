@@ -25,10 +25,14 @@ stm32-bare-metal/
 │   │   ├── systickTest.uvprojx  # Keil project
 │   │   ├── RTE/Device/...       # Startup file + system_stm32f4xx.c (from Keil RTE)
 │   │   └── DebugConfig/         # Debugger settings
-│   └── lcd/                     # 16x2 LCD driver + demo
-│       ├── lcd.h / lcd.c        # HD44780 4-bit driver
-│       ├── main.c               # Demo: prints two lines
-│       └── lcd.uvprojx          # Keil project (uses ../systick/systick.c)
+│   ├── lcd/                     # 16x2 LCD driver + demo
+│   │   ├── lcd.h / lcd.c        # HD44780 4-bit driver
+│   │   ├── main.c               # Demo: prints two lines
+│   │   └── lcd.uvprojx          # Keil project (uses ../systick/systick.c)
+│   └── adc/                     # ADC1 driver + LM35 demo
+│       ├── adc.h / adc.c        # Reusable ADC1 driver (any channel)
+│       ├── main.c               # Demo: LM35 on PC0 -> temperature on the LCD
+│       └── adc.uvprojx          # Keil project (uses ../lcd and ../systick)
 └── README.md
 ```
 
@@ -107,6 +111,61 @@ API: `lcd_gpio_init`, `lcd_init`, `lcd_cmd`, `lcd_data`, `lcd_print`, `lcd_goto(
 
 **Build result:** 0 errors, 0 warnings. Code = 1164 B, RO-data = 436 B, RW-data = 48 B, ZI-data = 1632 B.
 
+### `f401-custom/adc` — ADC1 driver
+
+A reusable ADC1 driver (`adc.h` / `adc.c`) for single, software-started, 12-bit conversions on any channel, polled with no interrupts. The demo reads an **LM35 on PC0** and shows the temperature on the LCD every 500 ms.
+
+**API**
+
+```c
+void     adc_init(void);                                    /* ADC1 on, PCLK2/4, 12-bit, right-aligned */
+void     adc_channel_init(uint8_t channel, uint8_t sample_time); /* pin -> analog + sample time   */
+uint16_t adc_read(uint8_t channel);                         /* one conversion, 0..4095                 */
+uint16_t adc_read_avg(uint8_t channel, uint8_t count);      /* average of 'count' conversions          */
+uint32_t adc_to_mv(uint16_t raw);                           /* raw -> millivolts (ADC_VREF_MV)         */
+void     adc_stop(void);                                    /* ADON = 0                                */
+```
+
+`adc.h` also names every channel and sample time, so code reads clearly: `adc_channel_init(ADC_CH10_PC0, ADC_SMP_480)`.
+
+| Channels | Pins | Notes |
+|----------|------|-------|
+| 0–7      | PA0–PA7 | `adc_channel_init` turns on the GPIO clock and sets analog mode |
+| 8–9      | PB0–PB1 | PB0/PB1 are also LCD data lines on this board, so don't use both |
+| 10–15    | PC0–PC5 | LM35 demo uses PC0 (channel 10) |
+| 16       | —       | Internal temperature sensor (`ADC_CH_TEMP`) |
+| 17       | —       | Internal reference VREFINT (`ADC_CH_VREFINT`) |
+| 18       | —       | VBAT / 4 (`ADC_CH_VBAT`) |
+
+Things to know:
+- Use a long sample time (`ADC_SMP_480`) for slow, high-impedance sources such as pots, the LM35 and NTCs. Use short ones only for fast, low-impedance signals.
+- `adc_to_mv()` assumes VDDA = 3.3 V. If yours is different, define `ADC_VREF_MV`, e.g. `ADC_VREF_MV=3000`.
+- LM35: 10 mV per °C, so °C = mV / 10. The demo averages 16 readings to steady the value.
+- The driver writes registers directly and needs no other files, so any project can use it.
+
+**Using the driver in another project** (same as SysTick):
+
+1. Add `..\adc\adc.c` to the Keil source group.
+2. Add `..\adc` under *Options for Target → C/C++ → Include Paths*.
+3. `#include "adc.h"`, then call `adc_init()` and `adc_channel_init()` once before `adc_read()`.
+
+**Registers used**
+
+| Register      | Address      | Purpose                                              |
+|---------------|--------------|------------------------------------------------------|
+| `RCC_APB2ENR` | `0x40023844` | Bit 8 enables the ADC1 clock                         |
+| `RCC_AHB1ENR` | `0x40023830` | Bits 0–2 enable the GPIOA/B/C clocks                 |
+| `GPIOx_MODER` | `0x40020000` / `0400` / `0800` | `11` = analog mode for the channel's pin |
+| `ADC_CCR`     | `0x40012304` | `ADCPRE` = /4, `TSVREFE` / `VBATE` for internal channels |
+| `ADC1_CR1`    | `0x40012004` | `RES` = 00, 12-bit                                   |
+| `ADC1_CR2`    | `0x40012008` | `ADON`, `SWSTART`, single conversion, right-aligned  |
+| `ADC1_SMPR1/2`| `0x4001200C` / `0x40012010` | Sample time per channel (3 bits each) |
+| `ADC1_SQR1/3` | `0x4001202C` / `0x40012034` | 1 conversion; `SQ1` = channel to convert |
+| `ADC1_SR`     | `0x40012000` | Bit 1 `EOC`, conversion finished                     |
+| `ADC1_DR`     | `0x4001204C` | Result; reading it clears `EOC`                      |
+
+**Build result:** 0 errors, 0 warnings. Code = 2348 B, RO-data = 436 B, RW-data = 48 B, ZI-data = 1632 B.
+
 ## Building and flashing
 
 1. **Install the toolchain**
@@ -129,7 +188,7 @@ API: `lcd_gpio_init`, `lcd_init`, `lcd_cmd`, `lcd_data`, `lcd_print`, `lcd_goto(
 - [x] GPIO (output, PB13)
 - [x] SysTick (polled + interrupt, one-shot + periodic)
 - [ ] PWM (timers)
-- [ ] ADC (single conversion + interrupt)
+- [x] ADC (single conversion, polled; LM35 on PC0)
 - [ ] UART
 - [x] LCD (HD44780 16x2, 4-bit)
 - [ ] Wi-Fi module (AT commands over UART)
