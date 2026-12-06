@@ -29,10 +29,14 @@ stm32-bare-metal/
 │   │   ├── lcd.h / lcd.c        # HD44780 4-bit driver
 │   │   ├── main.c               # Demo: prints two lines
 │   │   └── lcd.uvprojx          # Keil project (uses ../systick/systick.c)
-│   └── adc/                     # ADC1 driver + LM35 demo
-│       ├── adc.h / adc.c        # Reusable ADC1 driver (any channel)
-│       ├── main.c               # Demo: LM35 on PC0 -> temperature on the LCD
-│       └── adc.uvprojx          # Keil project (uses ../lcd and ../systick)
+│   ├── adc/                     # ADC1 driver + LM35 demo
+│   │   ├── adc.h / adc.c        # Reusable ADC1 driver (any channel)
+│   │   ├── main.c               # Demo: LM35 on PC0 -> temperature on the LCD
+│   │   └── adc.uvprojx          # Keil project (uses ../lcd and ../systick)
+│   └── uart/                    # USART driver + echo demo
+│       ├── uart.h / uart.c      # Reusable polled driver (USART1/2/6)
+│       ├── main.c               # Demo: line echo on USART2, 115200 8N1
+│       └── uart.uvprojx         # Keil project
 └── README.md
 ```
 
@@ -166,6 +170,52 @@ Things to know:
 
 **Build result:** 0 errors, 0 warnings. Code = 2348 B, RO-data = 436 B, RW-data = 48 B, ZI-data = 1632 B.
 
+### `f401-custom/uart` — USART driver
+
+A reusable polled USART driver (`uart.h` / `uart.c`) for USART1, USART2 and USART6, and a demo that echoes typed lines back on USART2 at 115200 8N1. It has no other dependencies, so it needs no SysTick.
+
+| Port     | Peripheral | TX  | RX   | AF  | Bus  | Typical use |
+|----------|------------|-----|------|-----|------|-------------|
+| `UART_1` | USART1     | PA9 | PA10 | AF7 | APB2 | Spare |
+| `UART_2` | USART2     | PA2 | PA3  | AF7 | APB1 | PC terminal (ST-Link VCP / USB-TTL) |
+| `UART_6` | USART6     | PC6 | PC7  | AF8 | APB2 | ESP8266 Wi-Fi module |
+
+**API**
+
+```c
+void     uart_init(uint8_t port, uint32_t baud);
+void     uart_deinit(uint8_t port);
+void     uart_putc(uint8_t port, char c);
+void     uart_puts(uint8_t port, const char *s);
+void     uart_write(uint8_t port, const uint8_t *buf, uint32_t len);
+void     uart_flush(uint8_t port);                 /* wait for TC */
+int      uart_available(uint8_t port);             /* 1 if RXNE  */
+char     uart_getc(uint8_t port);                  /* blocking   */
+uint32_t uart_readline(uint8_t port, char *buf, uint32_t size, int echo);
+```
+
+Things to know:
+- Every function takes the port number, so one driver serves all three USARTs at once, e.g. a terminal on `UART_2` and an ESP8266 on `UART_6`.
+- The baud rate is computed as `BRR = (pclk + baud/2) / baud`. At 16 MHz and 115200 that gives `0x8B`. If you set up the PLL, define `UART_APB1_HZ` / `UART_APB2_HZ` under *Options for Target → C/C++ → Define*.
+- `uart_readline` ends a line on `\r` or `\n`, handles `\r\n`, supports backspace, and never writes past `size - 1` characters.
+- Everything is polled and blocking. Bytes that arrive while the code is busy elsewhere are lost after one byte (overrun). An interrupt + ring buffer version is the next step.
+
+To use it in another project, add `..\uart\uart.c` and put `..\uart` on the include path, the same way as the SysTick driver.
+
+**Registers used**
+
+| Register      | Offset / address | Purpose |
+|---------------|------------------|---------|
+| `RCC_APB1ENR` | `0x40023840` | Bit 17 USART2 clock |
+| `RCC_APB2ENR` | `0x40023844` | Bit 4 USART1, bit 5 USART6 clock |
+| `GPIOx_MODER` / `AFRL` / `AFRH` / `PUPDR` | `0x00` / `0x20` / `0x24` / `0x0C` | Alternate function + pull-up on TX/RX |
+| `USART_SR`    | `+0x00` | `RXNE` (5), `TC` (6), `TXE` (7) |
+| `USART_DR`    | `+0x04` | Data in / out |
+| `USART_BRR`   | `+0x08` | Baud rate: mantissa (15:4) + fraction (3:0) |
+| `USART_CR1`   | `+0x0C` | `RE` (2), `TE` (3), `UE` (13) |
+
+**Build result:** 0 errors, 0 warnings. Code = 1120 B, RO-data = 420 B, RW-data = 0 B, ZI-data = 1632 B.
+
 ## Building and flashing
 
 1. **Install the toolchain**
@@ -189,7 +239,7 @@ Things to know:
 - [x] SysTick (polled + interrupt, one-shot + periodic)
 - [ ] PWM (timers)
 - [x] ADC (single conversion, polled; LM35 on PC0)
-- [ ] UART
+- [x] UART (polled, USART1/2/6)
 - [x] LCD (HD44780 16x2, 4-bit)
 - [ ] Wi-Fi module (AT commands over UART)
 
