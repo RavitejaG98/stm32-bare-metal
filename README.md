@@ -33,10 +33,16 @@ stm32-bare-metal/
 │   │   ├── adc.h / adc.c        # Reusable ADC1 driver (any channel)
 │   │   ├── main.c               # Demo: LM35 on PC0 -> temperature on the LCD
 │   │   └── adc.uvprojx          # Keil project (uses ../lcd and ../systick)
-│   └── uart/                    # USART driver + echo demo
-│       ├── uart.h / uart.c      # Reusable polled driver (USART1/2/6)
-│       ├── main.c               # Demo: line echo on USART2, 115200 8N1
-│       └── uart.uvprojx         # Keil project
+│   ├── uart/                    # USART driver + echo demo
+│   │   ├── uart.h / uart.c      # Reusable driver (USART1/2/6, interrupt RX)
+│   │   ├── main.c               # Demo: line echo on USART2, 115200 8N1
+│   │   └── uart.uvprojx         # Keil project
+│   ├── esp8266/                 # ESP8266 AT-command driver (no demo; see swms)
+│   │   └── esp8266.h / esp8266.c
+│   └── swms/                    # Smart Weather Monitoring System
+│       ├── main.c               # LM35 -> LCD + server every 5 s
+│       ├── swms_config.h        # Wi-Fi, server and KM ID settings
+│       └── swms.uvprojx         # Keil project (uses all the shared drivers)
 └── README.md
 ```
 
@@ -172,7 +178,7 @@ Things to know:
 
 ### `f401-custom/uart` — USART driver
 
-A reusable polled USART driver (`uart.h` / `uart.c`) for USART1, USART2 and USART6, and a demo that echoes typed lines back on USART2 at 115200 8N1. It has no other dependencies, so it needs no SysTick.
+A reusable USART driver (`uart.h` / `uart.c`) for USART1, USART2 and USART6, and a demo that echoes typed lines back on USART2 at 115200 8N1. Transmit is polled; receive is interrupt-driven into a ring buffer per port. It has no other dependencies, so it needs no SysTick.
 
 | Port     | Peripheral | TX  | RX   | AF  | Bus  | Typical use |
 |----------|------------|-----|------|-----|------|-------------|
@@ -189,8 +195,10 @@ void     uart_putc(uint8_t port, char c);
 void     uart_puts(uint8_t port, const char *s);
 void     uart_write(uint8_t port, const uint8_t *buf, uint32_t len);
 void     uart_flush(uint8_t port);                 /* wait for TC */
-int      uart_available(uint8_t port);             /* 1 if RXNE  */
-char     uart_getc(uint8_t port);                  /* blocking   */
+int      uart_available(uint8_t port);             /* 1 if the RX buffer has a byte */
+char     uart_getc(uint8_t port);                  /* blocking                      */
+void     uart_rx_clear(uint8_t port);              /* drop buffered bytes           */
+int      uart_rx_overflow(uint8_t port);           /* 1 if bytes were dropped       */
 uint32_t uart_readline(uint8_t port, char *buf, uint32_t size, int echo);
 ```
 
@@ -198,7 +206,8 @@ Things to know:
 - Every function takes the port number, so one driver serves all three USARTs at once, e.g. a terminal on `UART_2` and an ESP8266 on `UART_6`.
 - The baud rate is computed as `BRR = (pclk + baud/2) / baud`. At 16 MHz and 115200 that gives `0x8B`. If you set up the PLL, define `UART_APB1_HZ` / `UART_APB2_HZ` under *Options for Target → C/C++ → Define*.
 - `uart_readline` ends a line on `\r` or `\n`, handles `\r\n`, supports backspace, and never writes past `size - 1` characters.
-- Everything is polled and blocking. Bytes that arrive while the code is busy elsewhere are lost after one byte (overrun). An interrupt + ring buffer version is the next step.
+- Received bytes are stored by `USARTx_IRQHandler` in a `UART_RX_SIZE` (default 256, power of 2) ring buffer, so nothing is lost while `main()` is busy. `uart.c` defines `USART1/2/6_IRQHandler`, so don't define your own.
+- Transmit is still polled and blocking.
 
 To use it in another project, add `..\uart\uart.c` and put `..\uart` on the include path, the same way as the SysTick driver.
 
@@ -212,9 +221,44 @@ To use it in another project, add `..\uart\uart.c` and put `..\uart` on the incl
 | `USART_SR`    | `+0x00` | `RXNE` (5), `TC` (6), `TXE` (7) |
 | `USART_DR`    | `+0x04` | Data in / out |
 | `USART_BRR`   | `+0x08` | Baud rate: mantissa (15:4) + fraction (3:0) |
-| `USART_CR1`   | `+0x0C` | `RE` (2), `TE` (3), `UE` (13) |
+| `USART_CR1`   | `+0x0C` | `RE` (2), `TE` (3), `RXNEIE` (5), `UE` (13) |
+| `NVIC_ISERn` / `ICERn` | `0xE000E100` / `0xE000E180` | Enable / disable IRQ 37 (USART1), 38 (USART2), 71 (USART6) |
 
-**Build result:** 0 errors, 0 warnings. Code = 1120 B, RO-data = 420 B, RW-data = 0 B, ZI-data = 1632 B.
+**Build result:** 0 errors, 0 warnings. Code = 1368 B, RO-data = 420 B, RW-data = 0 B, ZI-data = 2424 B.
+
+### `f401-custom/esp8266` — ESP8266 Wi-Fi driver
+
+An AT-command driver (`esp8266.h` / `esp8266.c`) for an ESP8266 in station mode with one TCP connection. It uses `..\uart` for the serial link and `systick_millis()` from `..\systick` for timeouts. It has no demo of its own; `swms` is the example.
+
+```c
+void        esp_init(uint8_t port, uint32_t baud, uint8_t debug_port);
+int         esp_start(void);                              /* AT x3, ATE0, CWMODE=1, CIPMUX=0 */
+int         esp_join(const char *ssid, const char *pass); /* AT+CWJAP                      */
+int         esp_tcp_send(const char *host, uint16_t port, const char *data, uint32_t len);
+int         esp_cmd(const char *cmd, const char *expected, uint32_t timeout_ms);
+int         esp_wait(const char *expected, uint32_t timeout_ms);
+const char *esp_reply(void);
+```
+
+- Every call has a timeout and returns `ESP_OK` or an `ESP_ERR_...` code, so a missing module or wrong password never hangs the program.
+- `esp_cmd` stops early on `ERROR` or `FAIL`, and clears old bytes first so a stale `OK` can't match.
+- `esp_tcp_send` does `CIPSTART` → `CIPSEND=len` → waits for `>` → sends the data → waits for `SEND OK` → `CIPCLOSE`.
+- Pass a `UART_x` port as `debug_port` to copy every ESP reply to a PC terminal.
+
+### `f401-custom/swms` — Smart Weather Monitoring System
+
+Reads the LM35 every 5 s, shows the temperature on the LCD and sends it to the Kernel Masters server through the ESP8266. It is built only from the shared drivers: `..\adc`, `..\lcd`, `..\uart`, `..\systick` and `..\esp8266`. Only `main.c` and `swms_config.h` live in the folder.
+
+| Part     | Pins                      | Driver |
+|----------|---------------------------|--------|
+| LM35     | PC0 (ADC1 channel 10)     | `adc`  |
+| LCD      | PB0–PB5, PB8              | `lcd`  |
+| ESP8266  | USART6: PC6 TX, PC7 RX    | `esp8266` + `uart` |
+| Debug    | USART2: PA2 TX, PA3 RX, 115200 | `uart` |
+
+Set your Wi-Fi name, password and Kernel Masters ID in `swms_config.h` before flashing, and **don't commit your real Wi-Fi details**. The request sent is `GET /page.php?temp=<whole deg C>&hum=0&dev=<KM_ID>`.
+
+**Build result:** 0 errors, 0 warnings. Code = 5574 B, RO-data = 454 B, RW-data = 56 B, ZI-data = 2680 B.
 
 ## Building and flashing
 
@@ -239,9 +283,10 @@ To use it in another project, add `..\uart\uart.c` and put `..\uart` on the incl
 - [x] SysTick (polled + interrupt, one-shot + periodic)
 - [ ] PWM (timers)
 - [x] ADC (single conversion, polled; LM35 on PC0)
-- [x] UART (polled, USART1/2/6)
+- [x] UART (USART1/2/6, interrupt-driven receive)
 - [x] LCD (HD44780 16x2, 4-bit)
-- [ ] Wi-Fi module (AT commands over UART)
+- [x] Wi-Fi module (ESP8266, AT commands over UART)
+- [x] SWMS application (LM35 + LCD + ESP8266 upload)
 
 ## References
 

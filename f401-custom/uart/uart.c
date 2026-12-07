@@ -1,5 +1,9 @@
 /*
- * uart.c - polled USART driver for STM32F401 (see uart.h)
+ * uart.c - USART driver for STM32F401 (see uart.h)
+ *
+ * Transmit is polled. Receive is interrupt-driven: the RXNE interrupt
+ * copies every byte into a ring buffer, so nothing is lost while main()
+ * is busy (sending, updating the LCD, ...).
  *
  * Registers are taken from RM0368. USART1, USART2 and USART6 have the
  * same register layout, so each function works out the base address
@@ -33,12 +37,37 @@
 #define USART_CR2(b)     REG((b) + 0x10UL)
 #define USART_CR3(b)     REG((b) + 0x14UL)
 
+#define SR_ORE           (1UL << 3)
 #define SR_RXNE          (1UL << 5)
 #define SR_TC            (1UL << 6)
 #define SR_TXE           (1UL << 7)
 #define CR1_RE           (1UL << 2)
 #define CR1_TE           (1UL << 3)
+#define CR1_RXNEIE       (1UL << 5)
 #define CR1_UE           (1UL << 13)
+
+/* ---- NVIC (PM0214 4.3) ----
+ * USART1 = IRQ 37, USART2 = IRQ 38, USART6 = IRQ 71.
+ * Register n = IRQ / 32, bit = IRQ % 32. */
+#define NVIC_ISER(n)     REG(0xE000E100UL + 4UL * (n))
+#define NVIC_ICER(n)     REG(0xE000E180UL + 4UL * (n))
+
+/* ---- receive ring buffers ----
+ * The interrupt writes at head, uart_getc() reads at tail.
+ * head == tail means empty. One slot is kept free to tell full from empty. */
+#define RX_MASK          (UART_RX_SIZE - 1U)
+
+typedef struct
+{
+    volatile uint8_t  buf[UART_RX_SIZE];
+    volatile uint16_t head;
+    volatile uint16_t tail;
+    volatile uint8_t  overflow;                        /* 1 = a byte was dropped */
+} uart_rx_t;
+
+static uart_rx_t rx1;
+static uart_rx_t rx2;
+static uart_rx_t rx6;
 
 /* base address of a port, 0 if the port number is not supported */
 static uint32_t uart_base(uint8_t port)
@@ -49,6 +78,27 @@ static uint32_t uart_base(uint8_t port)
         case UART_2: return USART2_BASE;
         case UART_6: return USART6_BASE;
         default:     return 0UL;
+    }
+}
+
+static uart_rx_t *uart_rx(uint8_t port)
+{
+    switch (port)
+    {
+        case UART_1: return &rx1;
+        case UART_2: return &rx2;
+        case UART_6: return &rx6;
+        default:     return 0;
+    }
+}
+
+static uint32_t uart_irqn(uint8_t port)
+{
+    switch (port)
+    {
+        case UART_1: return 37UL;
+        case UART_2: return 38UL;
+        default:     return 71UL;
     }
 }
 
@@ -72,10 +122,41 @@ static void gpio_set_af(uint32_t gpio, uint32_t pin, uint32_t af)
     }
 }
 
+/* shared body of the three interrupt handlers */
+static void uart_irq(uint32_t base, uart_rx_t *rx)
+{
+    uint32_t sr = USART_SR(base);
+    uint8_t  c;
+    uint16_t next;
+
+    if (sr & (SR_RXNE | SR_ORE))
+    {
+        c = (uint8_t)USART_DR(base);                   /* SR then DR read clears RXNE + ORE */
+
+        next = (uint16_t)((rx->head + 1U) & RX_MASK);
+        if (next != rx->tail)
+        {
+            rx->buf[rx->head] = c;
+            rx->head = next;
+        }
+        else
+        {
+            rx->overflow = 1U;                         /* buffer full: byte dropped */
+        }
+    }
+}
+
+/* Names must match the vector table in startup_stm32f401xc.s */
+void USART1_IRQHandler(void) { uart_irq(USART1_BASE, &rx1); }
+void USART2_IRQHandler(void) { uart_irq(USART2_BASE, &rx2); }
+void USART6_IRQHandler(void) { uart_irq(USART6_BASE, &rx6); }
+
 void uart_init(uint8_t port, uint32_t baud)
 {
-    uint32_t base = uart_base(port);
-    uint32_t pclk;
+    uint32_t   base = uart_base(port);
+    uart_rx_t *rx   = uart_rx(port);
+    uint32_t   irqn;
+    uint32_t   pclk;
 
     if (base == 0UL || baud == 0UL)
     {
@@ -119,13 +200,23 @@ void uart_init(uint8_t port, uint32_t baud)
      *    16 MHz / 115200 = 138.9 -> 139 = 0x8B (mantissa 8, fraction 11). */
     USART_BRR(base) = (pclk + (baud / 2UL)) / baud;
 
-    /* 4. enable transmitter, receiver and the USART */
-    USART_CR1(base) = CR1_UE | CR1_TE | CR1_RE;
+    /* 4. empty receive buffer */
+    rx->head     = 0U;
+    rx->tail     = 0U;
+    rx->overflow = 0U;
+
+    /* 5. enable transmitter, receiver, RX interrupt and the USART */
+    USART_CR1(base) = CR1_UE | CR1_TE | CR1_RE | CR1_RXNEIE;
+
+    /* 6. let the interrupt through the NVIC */
+    irqn = uart_irqn(port);
+    NVIC_ISER(irqn / 32UL) = (1UL << (irqn % 32UL));
 }
 
 void uart_deinit(uint8_t port)
 {
     uint32_t base = uart_base(port);
+    uint32_t irqn;
 
     if (base == 0UL)
     {
@@ -133,6 +224,8 @@ void uart_deinit(uint8_t port)
     }
     uart_flush(port);
     USART_CR1(base) = 0UL;
+    irqn = uart_irqn(port);
+    NVIC_ICER(irqn / 32UL) = (1UL << (irqn % 32UL));
 }
 
 void uart_putc(uint8_t port, char c)
@@ -183,28 +276,56 @@ void uart_flush(uint8_t port)
 
 int uart_available(uint8_t port)
 {
-    uint32_t base = uart_base(port);
+    uart_rx_t *rx = uart_rx(port);
 
-    if (base == 0UL)
+    if (rx == 0)
     {
         return 0;
     }
-    return (USART_SR(base) & SR_RXNE) ? 1 : 0;
+    return (rx->head != rx->tail) ? 1 : 0;
 }
 
 char uart_getc(uint8_t port)
 {
-    uint32_t base = uart_base(port);
+    uart_rx_t *rx = uart_rx(port);
+    char       c;
 
-    if (base == 0UL)
+    if (rx == 0)
     {
         return '\0';
     }
-    while (!(USART_SR(base) & SR_RXNE))                /* wait for a byte */
+    while (rx->head == rx->tail)                       /* wait for the interrupt to add one */
     {
     }
-    /* reading SR then DR also clears an overrun error (ORE) */
-    return (char)(USART_DR(base) & 0xFFUL);
+    c = (char)rx->buf[rx->tail];
+    rx->tail = (uint16_t)((rx->tail + 1U) & RX_MASK);
+    return c;
+}
+
+void uart_rx_clear(uint8_t port)
+{
+    uart_rx_t *rx = uart_rx(port);
+
+    if (rx == 0)
+    {
+        return;
+    }
+    rx->tail     = rx->head;                           /* only main() moves tail */
+    rx->overflow = 0U;
+}
+
+int uart_rx_overflow(uint8_t port)
+{
+    uart_rx_t *rx = uart_rx(port);
+    int        ov;
+
+    if (rx == 0)
+    {
+        return 0;
+    }
+    ov = rx->overflow;
+    rx->overflow = 0U;
+    return ov;
 }
 
 uint32_t uart_readline(uint8_t port, char *buf, uint32_t size, int echo)

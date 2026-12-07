@@ -1,5 +1,10 @@
 /*
- * uart.h - polled USART driver for STM32F401 (raw registers, no HAL)
+ * uart.h - USART driver for STM32F401 (raw registers, no HAL)
+ *
+ * Transmit is polled (blocking). Receive is interrupt-driven: each port
+ * has a UART_RX_SIZE ring buffer filled by its USARTx_IRQHandler, so
+ * bytes are not lost while main() is busy. uart.c defines
+ * USART1/2/6_IRQHandler, so the project must not define its own.
  *
  * Supported ports and pins (8N1, 16x oversampling):
  *
@@ -29,6 +34,10 @@
 #define UART_APB2_HZ  16000000UL   /* USART1 / USART6 clock */
 #endif
 
+#ifndef UART_RX_SIZE
+#define UART_RX_SIZE  256U         /* per port; must be a power of 2 */
+#endif
+
 /* port numbers */
 #define UART_1  1U
 #define UART_2  2U
@@ -44,9 +53,12 @@ void     uart_puts(uint8_t port, const char *s);
 void     uart_write(uint8_t port, const uint8_t *buf, uint32_t len);
 void     uart_flush(uint8_t port);                  /* wait until the last bit is out */
 
-/* receive */
+/* receive (from the interrupt ring buffer) */
 int      uart_available(uint8_t port);              /* 1 if a byte is waiting      */
 char     uart_getc(uint8_t port);                   /* blocks until a byte arrives */
+void     uart_rx_clear(uint8_t port);               /* throw away buffered bytes   */
+int      uart_rx_overflow(uint8_t port);            /* 1 if bytes were dropped since
+                                                       the last call (buffer full) */
 uint32_t uart_readline(uint8_t port, char *buf, uint32_t size, int echo);
                                                     /* reads until '\r' or '\n'; returns length */
 
