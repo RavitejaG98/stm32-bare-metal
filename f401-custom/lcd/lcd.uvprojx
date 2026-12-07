@@ -373,7 +373,7 @@
               <MiscControls></MiscControls>
               <Define></Define>
               <Undefine></Undefine>
-              <IncludePath>..\systick</IncludePath>
+              <IncludePath>..\systick;..\drivers</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -440,6 +440,11 @@
               <FileName>systick.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\systick\systick.h</FilePath>
+            </File>
+            <File>
+              <FileName>timebase.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\systick\timebase.c</FilePath>
             </File>
           </Files>
         </Group>

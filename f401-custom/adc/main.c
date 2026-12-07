@@ -1,6 +1,6 @@
 #include "stm32f401_regs.h"
 #include <stdio.h>         /* for sprintf: tick "Use MicroLIB" in Keil */
-#include "systick.h"
+#include "timebase.h"
 #include "lcd.h"
 #include "adc.h"
 
@@ -11,7 +11,7 @@ int main(void)
     unsigned int mv;       /* LM35 output in millivolts (10 mV per deg C) */
 
     /* 1. Start the 1 ms tick FIRST: the LCD delays need it */
-    systick_delay_us(1000);
+    timebase_init();
 
     /* 2. LCD: port setup, then init */
 	lcd_port_init();
@@ -34,6 +34,6 @@ int main(void)
         lcd_cmd(0xC0);                         /* go to line 2, pos 0   */
         lcd_printer(buf);
 
-        systick_delay_us(200*1000);
+        delay_ms(200);
     }
 }

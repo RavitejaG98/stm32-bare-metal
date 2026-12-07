@@ -1,8 +1,12 @@
-#ifndef ADC_H          /* 1. include guard: start */
+#ifndef ADC_H
 #define ADC_H
 
-/* 2. prototypes: the functions other files can call */
-void         adc_init(void);
-unsigned int adc_read(void);
+/* ADC1 channel 10 (PC0) = on-board LM35 temperature sensor */
 
-#endif                 /* 1. include guard: end */
+void         adc_init(void);
+unsigned int adc_read(void);          /* raw 0..4095                      */
+int          lm35_read_x10(void);     /* temperature in tenths of a degree
+                                         C, e.g. 285 = 28.5 C (16-sample
+                                         average)                         */
+
+#endif

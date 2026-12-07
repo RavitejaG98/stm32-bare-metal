@@ -1,78 +1,89 @@
-/* lcd.c - 16x2 HD44780 LCD driver, 4-bit mode (custom STM32F401 board) */
-
 #include "lcd.h"
-#include "systick.h"
+#include "timebase.h"
+#include "stm32f401_regs.h"
 
-#define RCC_AHB1ENR (*(volatile int *) 0x40023830)
-#define GPIOB_MODER (*(volatile int *) 0x40020400)
-#define GPIOB_ODR   (*(volatile int *) 0x40020414)
-#define GPIOB_BSRR  (*(volatile int *) 0x40020418)
-
-static void lcd_delay(unsigned int ms)
-{
-    systick_delay_us(ms * 1000);
-}
+#define LCD_RS  4
+#define LCD_RW  5
+#define LCD_EN  8
 
 void lcd_port_init(void)
 {
-    RCC_AHB1ENR |= (1UL << 1);
-    GPIOB_MODER &= ~((3UL << 0) | (3UL << 2) | (3UL << 4) | (3UL << 6) | (3UL << 8) | (3UL << 10) | (3UL << 16)); //clearing the bits
-    GPIOB_MODER |=  (1UL << 0) | (1UL << 2) | (1UL << 4) | (1UL << 6) | (1UL << 8) | (1UL << 10) | (1UL << 16);    //setting them output
-    GPIOB_BSRR = (1UL << (0+16)) | (1UL << (1+16)) | (1UL << (2+16)) | (1UL << (3+16)) | (1UL << (4+16)) | (1UL << (5+16)) | (1UL << (8+16));
+    RCC_AHB1ENR |= (1UL << 1);                               /* GPIOB clock */
+
+    GPIOB_MODER &= ~((3UL << 0) | (3UL << 2) | (3UL << 4) | (3UL << 6) |
+                     (3UL << 8) | (3UL << 10) | (3UL << 16));
+    GPIOB_MODER |=  ((1UL << 0) | (1UL << 2) | (1UL << 4) | (1UL << 6) |
+                     (1UL << 8) | (1UL << 10) | (1UL << 16)); /* outputs    */
+
+    /* all LCD lines low, RW low forever (write only) */
+    GPIOB_BSRR = (0x3FUL | (1UL << LCD_EN)) << 16;
 }
 
-static void lcd_lower_nibble(unsigned char n)
+static void lcd_nibble(unsigned char n)
 {
-    GPIOB_BSRR = ((1UL << (0+16)) | (1UL << (1+16)) | (1UL << (2+16)) | (1UL << (3+16))) | (n & 0x0F) | (1UL << (8)); //clearing and setting bits of nibble
-    lcd_delay(10);
-    GPIOB_BSRR = (1UL << (8+16));
+    GPIOB_BSRR = ((~n & 0x0FUL) << 16) | (n & 0x0FUL);       /* data PB0-3 */
+    GPIOB_BSRR = (1UL << LCD_EN);                            /* EN high     */
+    delay_ms(1);
+    GPIOB_BSRR = (1UL << (LCD_EN + 16));                     /* EN low      */
 }
 
-static void lcd_higher_nibble(unsigned char n)
+static void lcd_byte(unsigned char b)
 {
-    GPIOB_BSRR = ((1UL << (0+16)) | (1UL << (1+16)) | (1UL << (2+16)) | (1UL << (3+16))) | (n >> 4) | (1UL << (8)); //clearing and setting bits of nibble
-    lcd_delay(10);
-    GPIOB_BSRR = (1UL << (8+16));
+    lcd_nibble(b >> 4);
+    lcd_nibble(b & 0x0F);
+    delay_ms(2);
 }
 
 void lcd_cmd(unsigned char c)
 {
-    GPIOB_BSRR = (1UL << (4+16)); // RS Low
-    lcd_higher_nibble(c);
-    lcd_lower_nibble(c);
-    lcd_delay(2);
+    GPIOB_BSRR = (1UL << (LCD_RS + 16));                     /* RS = 0      */
+    lcd_byte(c);
 }
 
-void lcd_data(unsigned char c)
+void lcd_data(unsigned char d)
 {
-    GPIOB_BSRR = (1UL << (4)); // RS High
-    lcd_higher_nibble(c);
-    lcd_lower_nibble(c);
-    lcd_delay(2);
+    GPIOB_BSRR = (1UL << LCD_RS);                            /* RS = 1      */
+    lcd_byte(d);
 }
 
 void lcd_init(void)
 {
-    systick_delay_us(50000);
-    GPIOB_BSRR = (1UL << (4+16));
-    lcd_lower_nibble(0x03);
-    lcd_delay(5);
-    lcd_lower_nibble(0x03);
-    lcd_delay(1);
-    lcd_lower_nibble(0x03);
-    lcd_delay(1);
-    lcd_lower_nibble(0x02);
-    lcd_delay(1);
-    lcd_cmd(0x28);
-    lcd_cmd(0x0C);
-    lcd_cmd(0x06);
-    lcd_cmd(0x01);
+    delay_ms(50);
+    GPIOB_BSRR = (1UL << (LCD_RS + 16));
+    lcd_nibble(0x3); delay_ms(5);
+    lcd_nibble(0x3); delay_ms(1);
+    lcd_nibble(0x3); delay_ms(1);
+    lcd_nibble(0x2); delay_ms(1);                            /* 4-bit mode  */
+
+    lcd_cmd(0x28);                                           /* 2 lines     */
+    lcd_cmd(0x0C);                                           /* display on  */
+    lcd_cmd(0x06);                                           /* entry mode  */
+    lcd_cmd(0x01);                                           /* clear       */
+    delay_ms(2);
 }
 
 void lcd_printer(const char *s)
 {
-    int i = 0;
-    for (i = 0; s[i] != '\0'; i++) {
-        lcd_data(s[i]);
+    while (*s)
+    {
+        lcd_data((unsigned char)*s++);
+    }
+}
+
+/* Write a whole line and pad with spaces, so old text never stays behind */
+void lcd_line(unsigned char line, const char *s)
+{
+    unsigned char n = 0;
+
+    lcd_cmd(line ? 0xC0 : 0x80);
+    while (*s && n < 16)
+    {
+        lcd_data((unsigned char)*s++);
+        n++;
+    }
+    while (n < 16)
+    {
+        lcd_data(' ');
+        n++;
     }
 }

@@ -373,7 +373,7 @@
               <MiscControls></MiscControls>
               <Define></Define>
               <Undefine></Undefine>
-              <IncludePath>..\drivers</IncludePath>
+              <IncludePath>..\adc;..\lcd;..\uart;..\systick;..\drivers</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -429,27 +429,27 @@
             <File>
               <FileName>timebase.c</FileName>
               <FileType>1</FileType>
-              <FilePath>.\timebase.c</FilePath>
+              <FilePath>..\systick\timebase.c</FilePath>
             </File>
             <File>
               <FileName>lcd.c</FileName>
               <FileType>1</FileType>
-              <FilePath>.\lcd.c</FilePath>
+              <FilePath>..\lcd\lcd.c</FilePath>
             </File>
             <File>
               <FileName>uart.c</FileName>
               <FileType>1</FileType>
-              <FilePath>.\uart.c</FilePath>
+              <FilePath>..\uart\uart.c</FilePath>
             </File>
             <File>
               <FileName>adc.c</FileName>
               <FileType>1</FileType>
-              <FilePath>.\adc.c</FilePath>
+              <FilePath>..\adc\adc.c</FilePath>
             </File>
             <File>
               <FileName>systick.c</FileName>
               <FileType>1</FileType>
-              <FilePath>.\systick.c</FilePath>
+              <FilePath>..\systick\systick.c</FilePath>
             </File>
           </Files>
         </Group>
